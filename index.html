@@ -1863,6 +1863,17 @@ svg circle:first-child { stroke: #0e0e1e !important; }
 .dprog-label { font-family:var(--fm); font-size:10px; color:var(--muted2); text-align:center; white-space:nowrap; }
 .dprog-today .dprog-label { color:var(--accent); }
 
+/* ── AHORA (tutor) ── */
+.ahora-card { margin-bottom:14px; padding:16px; border-radius:16px; background:linear-gradient(135deg,var(--s2),var(--s3)); border:1px solid var(--border2); position:relative; overflow:hidden; }
+.ahora-card::before { content:''; position:absolute; left:0; top:0; bottom:0; width:4px; background:var(--ahora-col,var(--accent)); }
+.ahora-label { font-family:var(--fm); font-size:10px; letter-spacing:2px; color:var(--muted2); text-transform:uppercase; display:flex; justify-content:space-between; gap:8px; }
+.ahora-name { font-size:18px; font-weight:800; margin:8px 0 4px; line-height:1.25; }
+.ahora-meta { font-family:var(--fm); font-size:11px; color:var(--muted2); }
+.ahora-actions { display:flex; gap:8px; margin-top:14px; }
+.ahora-btn { flex:1; min-height:44px; border-radius:10px; border:1px solid var(--border2); background:var(--s3); color:var(--text); font-family:var(--ff); font-size:13px; font-weight:700; cursor:pointer; }
+.ahora-btn.primary { background:var(--green); border-color:var(--green); color:#000; }
+.ahora-empty { font-size:13px; color:var(--muted2); margin-top:6px; }
+
 /* ── DAILY MISSIONS ── */
 .dmission-card { margin-bottom:12px; }
 .dmission-add-row { display:flex; align-items:center; gap:10px; padding:8px 12px; border-radius:10px; background:var(--s3); border:1px solid var(--border2); margin-bottom:8px; cursor:text; }
@@ -2327,6 +2338,9 @@ button, a, [onclick], [ontouchstart] {
 
   <!-- Daily progress chart -->
   <div id="daily-progress-dash"></div>
+
+  <!-- AHORA: la única cosa que toca hacer ya -->
+  <div id="ahora-dash"></div>
 
   <!-- Daily missions -->
   <div id="daily-missions-dash"></div>
@@ -2800,8 +2814,8 @@ async function sbUpsertTask(task) {
   _taskInflight[id] = (_taskInflight[id] || 0) + 1;
   let ok = false;
   try {
-    // Schema tasks: id, name, area, prio, done, created_at, status, due, duedate, notes
-    // dueTime / reminderTime / inbox no existen en el schema — solo locales
+    // Schema tasks: id, name, area, prio, done, created_at, status, due, duedate, notes,
+    // duetime, estimate_min, parent_id, project. reminderTime / inbox siguen siendo solo locales
     // Columna Supabase 'duedate' (minúscula) ↔ campo local 'dueDate'
     const dd = ('dueDate' in task) ? (task.dueDate || null) : (task.due || null);
     const payload = {
@@ -2814,6 +2828,10 @@ async function sbUpsertTask(task) {
       due: dd,
       duedate: dd,
       notes: task.notes || null,
+      duetime: task.dueTime || null,
+      estimate_min: (task.estimate_min !== null && task.estimate_min !== undefined && task.estimate_min !== '' && Number.isFinite(+task.estimate_min)) ? Math.round(+task.estimate_min) : null,
+      parent_id: task.parent_id || null,
+      project: task.project || null,
       ...(task.created_at ? { created_at: task.created_at } : {}),
     };
     const r = await fetch(`${SB_URL}/rest/v1/tasks`, {
@@ -3293,8 +3311,11 @@ async function _pullTasks() {
     // Normalizar duedate (Supabase lowercase) → dueDate (camelCase usado en el código)
     t.dueDate = rt.duedate || rt.due || null;
     t.due = rt.due || t.dueDate;
+    // Hora: viene de la nube (columna duetime, la escribe también el tutor).
+    // Si la nube aún no la tiene, se conserva la local (horas creadas antes de existir la columna).
+    t.dueTime = rt.duetime || (local && local.dueTime) || '';
     // Campos que solo existen en local (no hay columna en Supabase)
-    if(local) ['dueTime', 'reminderTime', 'inbox'].forEach(k => { if(local[k] !== undefined) t[k] = local[k]; });
+    if(local) ['reminderTime', 'inbox'].forEach(k => { if(local[k] !== undefined) t[k] = local[k]; });
     out.push(t);
   });
   // Tareas creadas aquí que aún no están en la nube (sin conexión / fallo): conservar
@@ -3936,7 +3957,56 @@ function autoCategorize(text) {
 }
 
 // kept as stub so old calls don't break (updateAll references it)
-function renderFocusTasks() { renderMissions(); }
+function renderFocusTasks() { renderMissions(); renderAhora(); }
+
+// ══════════════════════════════════
+// AHORA — la siguiente cosa a hacer (la ordena el tutor con fecha + hora)
+// ══════════════════════════════════
+let _ahoraSkip = [];
+const _PRIO_RANK = {alta:0, prog:1, media:2, baja:3};
+function _escH(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function _hm(d) { return String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0'); }
+
+// 1) bloque con hora de hoy ya empezado (el más reciente), 2) hoy/vencido sin hora por prioridad,
+// 3) el siguiente bloque con hora. Devuelve {task, upcoming}.
+function pickAhora(tasks, now, skip) {
+  const today = _localISO(now), nowHM = _hm(now);
+  const open = (tasks || []).filter(t => t && !t.done && t.dueDate && t.dueDate <= today && !(skip || []).includes(t.id));
+  const timed = open.filter(t => t.dueDate === today && t.dueTime).sort((a,b) => a.dueTime.localeCompare(b.dueTime));
+  const started = timed.filter(t => t.dueTime <= nowHM);
+  if(started.length) return { task: started[started.length-1], upcoming: false };
+  const untimed = open.filter(t => !(t.dueDate === today && t.dueTime))
+    .sort((a,b) => ((_PRIO_RANK[a.prio] ?? 2) - (_PRIO_RANK[b.prio] ?? 2)) || String(a.dueDate).localeCompare(String(b.dueDate)));
+  if(untimed.length) return { task: untimed[0], upcoming: false };
+  if(timed.length) return { task: timed[0], upcoming: true };
+  return { task: null, upcoming: false };
+}
+
+function renderAhora() {
+  const el = document.getElementById('ahora-dash');
+  if(!el) return;
+  const { task: t, upcoming } = pickAhora(TASKS, new Date(), _ahoraSkip);
+  if(!t) {
+    el.innerHTML = `<div class="ahora-card"><div class="ahora-label"><span>Ahora</span></div>
+      <div class="ahora-empty">Nada pendiente para hoy. Vuelca ideas a tu secretario y el tutor las coloca.</div></div>`;
+    return;
+  }
+  const col = AREA_COLORS[t.area] || '#5b7cf6';
+  const meta = [
+    t.dueTime && t.dueDate === _localISO(new Date()) ? (upcoming ? 'Empieza a las ' + t.dueTime : t.dueTime) : (t.dueDate < _localISO(new Date()) ? 'Vencida' : 'Hoy'),
+    t.estimate_min ? t.estimate_min + ' min' : '',
+    t.project ? t.project : (t.area || '')
+  ].filter(Boolean).join(' · ');
+  const id = _escH(JSON.stringify(t.id));
+  el.innerHTML = `<div class="ahora-card" style="--ahora-col:${col}">
+    <div class="ahora-label"><span>${upcoming ? 'Siguiente' : 'Ahora'}</span><span>${_escH(t.prio || '')}</span></div>
+    <div class="ahora-name">${_escH(t.name)}</div>
+    <div class="ahora-meta">${_escH(meta)}</div>
+    <div class="ahora-actions">
+      <button class="ahora-btn primary" onclick="toggleTask(${id})">✓ Hecho</button>
+      <button class="ahora-btn" onclick="_ahoraSkip.push(${id});renderAhora()">Otra →</button>
+    </div></div>`;
+}
 
 // ══════════════════════════════════
 // TASKS
