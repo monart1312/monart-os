@@ -3746,7 +3746,19 @@ function getMissionWeek() {
   const d = new Date();
   const dow = d.getDay() === 0 ? 7 : d.getDay();
   const mon = new Date(d); mon.setDate(d.getDate() - dow + 1);
-  return mon.toISOString().split('T')[0];
+  // Fecha LOCAL (no toISOString: en UTC, entre 00:00 y 01:00/02:00 daba el domingo
+  // anterior → la semana "cambiaba" y se desmarcaban las misiones hechas)
+  return _localISO(mon);
+}
+function _localISO(d) {
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+// Claves viejas guardadas con el bug (un domingo) → su lunes real
+function _normWeek(w) {
+  if(!w || !/^\d{4}-\d{2}-\d{2}$/.test(w)) return w || null;
+  const d = new Date(w + 'T12:00:00');
+  if(d.getDay() === 0) d.setDate(d.getDate() + 1);
+  return _localISO(d);
 }
 
 function initMissions() {
@@ -3757,9 +3769,12 @@ function initMissions() {
   } else {
     while(ST.missions.length < 5) ST.missions.push({name:null,area:null,done:false});
     ST.missions = ST.missions.slice(0, 5);
-    if(ST.missionsWeek !== week) {
-      ST.missions = ST.missions.map(m => ({...m, done:false}));
+    if(_normWeek(ST.missionsWeek) !== week) {
+      // Semana nueva → slots vacíos (antes solo se desmarcaban y las misiones viejas se quedaban)
+      ST.missions = Array(5).fill(null).map(() => ({name:null,area:null,done:false,taskId:null}));
       ST.missionsWeek = week;
+    } else if(ST.missionsWeek !== week) {
+      ST.missionsWeek = week; // misma semana, solo corrige el formato de la clave
     }
   }
 }
