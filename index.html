@@ -3770,8 +3770,10 @@ function initMissions() {
     while(ST.missions.length < 5) ST.missions.push({name:null,area:null,done:false});
     ST.missions = ST.missions.slice(0, 5);
     if(_normWeek(ST.missionsWeek) !== week) {
-      // Semana nueva → slots vacíos (antes solo se desmarcaban y las misiones viejas se quedaban)
-      ST.missions = Array(5).fill(null).map(() => ({name:null,area:null,done:false,taskId:null}));
+      // Semana nueva → las hechas salen; las no hechas pasan a la semana siguiente (arriba)
+      const carried = ST.missions.filter(m => m && m.name && !m.done).map(m => ({...m, done:false, carried:true}));
+      while(carried.length < 5) carried.push({name:null,area:null,done:false,taskId:null});
+      ST.missions = carried.slice(0, 5);
       ST.missionsWeek = week;
     } else if(ST.missionsWeek !== week) {
       ST.missionsWeek = week; // misma semana, solo corrige el formato de la clave
