@@ -4,6 +4,75 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>MONART OS</title>
+<script>
+// ══════════════════════════════════
+// CAPTURA DE ERRORES JS → Supabase `app_errors`
+// Va lo primero del <head> para cazar errores de cualquier script.
+// Nunca lanza: si falla el envío, guarda en cola local y reintenta.
+// ══════════════════════════════════
+(function(){
+  var ERR_URL = 'https://thdrxultsryfpfgfndbk.supabase.co/rest/v1/app_errors';
+  var LS_Q = 'monart-err-queue', LS_LOG = 'monart-err-log';
+  var MAX_SESSION = 25, seen = {}, sent = 0, queue = [], timer = null;
+  function lsGet(k){ try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch(e){ return []; } }
+  function lsSet(k, v){ try { localStorage.setItem(k, JSON.stringify(v.slice(-30))); } catch(e){} }
+  function cut(s, n){ s = (s == null ? '' : String(s)); return s.length > n ? s.slice(0, n) : s; }
+  function isNoise(msg, src){
+    return /ResizeObserver loop|^Script error\.?$/i.test(msg) ||
+           /^(chrome|moz|safari)-extension:/i.test(src || '');
+  }
+  function record(kind, msg, src, stack){
+    try {
+      msg = cut(msg || 'desconocido', 500); src = cut(src, 300);
+      if (isNoise(msg, src)) return;
+      var key = kind + '|' + msg + '|' + src;
+      if (seen[key]) { seen[key]++; return; }   // mismo error repetido: solo 1 fila por sesión
+      seen[key] = 1;
+      if (sent >= MAX_SESSION) return;
+      sent++;
+      var row = {
+        ts: new Date().toISOString(), kind: kind, msg: msg, src: src,
+        stack: cut(stack, 2000), url: cut(location.pathname + location.hash, 200),
+        ua: cut(navigator.userAgent, 200),
+        build: (typeof APP_BUILD !== 'undefined') ? APP_BUILD : null
+      };
+      var log = lsGet(LS_LOG); log.push(row); lsSet(LS_LOG, log);
+      queue.push(row); schedule(2000);
+    } catch(e) {}
+  }
+  function schedule(ms){ if (!timer) timer = setTimeout(flush, ms); }
+  function flush(){
+    timer = null;
+    var rows = lsGet(LS_Q).concat(queue); queue = [];
+    if (!rows.length) return;
+    lsSet(LS_Q, []);
+    var key = (typeof SB_KEY !== 'undefined') ? SB_KEY : null;
+    if (!key || !navigator.onLine) { lsSet(LS_Q, rows); return; }
+    try {
+      fetch(ERR_URL, {
+        method: 'POST', keepalive: true,
+        headers: { 'apikey': key, 'Authorization': 'Bearer ' + key,
+                   'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+        body: JSON.stringify(rows)
+      }).then(function(r){ if (!r.ok && r.status !== 404) lsSet(LS_Q, lsGet(LS_Q).concat(rows)); })
+        .catch(function(){ lsSet(LS_Q, lsGet(LS_Q).concat(rows)); });
+    } catch(e) { lsSet(LS_Q, lsGet(LS_Q).concat(rows)); }
+  }
+  window.addEventListener('error', function(ev){
+    if (ev && ev.target && ev.target !== window) return; // fallos de carga de <img>/<script>: ignorar
+    var src = ev.filename ? (ev.filename.split('/').pop() + ':' + ev.lineno + ':' + ev.colno) : '';
+    record('error', ev.message, src, ev.error && ev.error.stack);
+  }, true);
+  window.addEventListener('unhandledrejection', function(ev){
+    var r = ev && ev.reason;
+    var msg = r && r.message ? r.message : (typeof r === 'string' ? r : (function(){ try { return JSON.stringify(r); } catch(e){ return String(r); } })());
+    record('promise', msg, '', r && r.stack);
+  });
+  window.addEventListener('online', function(){ schedule(500); });
+  window.addEventListener('load', function(){ schedule(5000); }); // reenvía la cola de sesiones anteriores
+  window.monartErrors = function(){ return lsGet(LS_LOG); };      // depuración desde consola
+})();
+</script>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
@@ -7024,7 +7093,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Pestañas abiertas con una versión vieja del código: recargar si hay deploy nuevo
-const APP_BUILD = '2026-10-02-calendar';
+const APP_BUILD = '2026-12-06-errlog';
 async function checkForNewBuild() {
   try {
     const r = await fetch(location.pathname + '?build=' + Date.now(), { cache: 'no-store' });
